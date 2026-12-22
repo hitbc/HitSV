@@ -368,7 +368,23 @@ HitSV is licensed under the [GNU General Public License v3.0](hitsv-rs/LICENSE).
 
 ## Publications
 
-Li, G., Liu, Y., Zhang, A. et al. [Structural variant detection across sequencing technologies](https://doi.org/10.1038/s41587-026-03332-9). *Nature Biotechnology* (2026).
+### APA
+
+Li, G., Liu, Y., Zhang, A., Lin, X., Hu, Z., Liu, B., ... & Wang, Y. (2026). Structural variant detection across sequencing technologies. *Nature Biotechnology*, 1–13. https://doi.org/10.1038/s41587-026-03332-9
+
+### BibTeX
+
+```bibtex
+@article{li2026structural,
+  title     = {Structural variant detection across sequencing technologies},
+  author    = {Li, Gaoyang and Liu, Yadong and Zhang, Anqi and Lin, Xiaoyi and Hu, Zheng and Liu, Bo and Qian, Long and Wang, Yadong},
+  journal   = {Nature Biotechnology},
+  pages     = {1--13},
+  year      = {2026},
+  publisher = {Nature Publishing Group US, New York},
+  doi       = {10.1038/s41587-026-03332-9}
+}
+```
 
 ## Contact
 

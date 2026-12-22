@@ -1,451 +1,377 @@
 # Structural variant detection across sequencing technologies (HitSV)
 
+HitSV detects and genotypes germline structural variants (SVs) from long reads, paired short reads, genome assemblies or a combination of long and short reads. It uses local assembly to reconstruct variant alleles, including inserted sequences, and can export local haplotypes for population studies of complex SVs.
+
+**30× PacBio HiFi in under 4 minutes on 8 CPU cores.** In the HG002 whole-genome benchmark, the pre-release Rust caller for HitSV 3.0.0 detected and genotyped SVs from aligned reads in **197.8 seconds** with **3.15 GiB** peak RSS.
+
+HitSV 3.0.0 processes chromosomes in parallel and writes one VCF in reference order. Run the whole genome with up to eight workers.
+
+```bash
+hitsv call -r ref.fa -l sample.hifi.bam -p HIFI -t 8 -o sample.vcf.gz
+```
+
+### What's new in 3.0.0
+
+**Whole-genome runtime on 8 CPU cores.** Calling took **3 min 18 s for 30× HiFi** and **5 min 2 s for 30× ONT**. Both hybrid runs finished calling in about six minutes. The HG002 benchmark used aligned reads and the pre-release Rust caller.
+
+| Input | Calling (min:sec) | Prep (min:sec) | First run (min:sec) | Peak RSS (GiB) |
+| --- | ---: | ---: | ---: | ---: |
+| HiFi 30× | 3:18 | — | 3:18 | 3.15 |
+| ONT 30× | 5:02 | — | 5:02 | 3.24 |
+| SRS 30× | 4:38 | 6:57 | 11:34 | 3.58 |
+| SRS 60× | 11:11 | 10:38 | 21:48 | 5.15 |
+| SRS 30× + HiFi 4× | 6:09 | 6:57 | 13:06 | 3.89 |
+| SRS 30× + ONT 4× | 5:39 | 6:57 | 12:36 | 4.11 |
+
+First-run estimates add separately timed short-read preparation to calling before rounding to the nearest second. Reuse the same preparation files for runs with the same short-read library. Peak memory covers calling only. A dash means no short-read preparation was needed.
+
+- **Call quality.** Recall, precision, F1 and genotype concordance improved in all six HG002 whole-genome comparisons. At 30× short-read coverage, HitSV recovered 526 more true variants with 182 fewer false positives. Across six other species, F1 improved in 48 of 49 conditions, including 38 of 39 with complete historical logs.
+- **Variant interpretation.** New DUP and INV candidate tags preserve the original VCF alleles and genotypes. The release also improves repeat-region calling, breakpoint placement and logging.
+
+[Detailed comparison with HitSV 2.0.4, including benchmark conditions and all 49 multi-species results](IMPROVEMENTS-v3.0.0.md)
+
+Upgrading from 2.0.4? See [Multithreading](#multithreading) and [Migrating from 2.0.4](#migrating-from-204) before reusing a shell script. To try HitSV with the bundled data, start with the [HG002 demo](#hg002-demo).
+
+## Contents
+
+- [Overview](#overview)
+- [Installation](#installation)
+- [Usage](#usage)
+  - [Long reads and assemblies](#long-reads-and-assemblies)
+  - [Short reads](#short-reads)
+  - [Hybrid calling](#hybrid-calling)
+  - [Multithreading](#multithreading)
+  - [Chromosomes and regions](#chromosomes-and-regions)
+- [Calling options and output](#calling-options-and-output)
+- [Local assembly for specified intervals](#local-assembly-for-specified-intervals)
+- [Population analysis](#population-analysis)
+- [HG002 demo](#hg002-demo)
+- [Migrating from 2.0.4](#migrating-from-204)
+- [Changelog](#changelog) · [License](#license) · [Publications](#publications) · [Contact](#contact)
+
 ## Overview
 
-HitSV is a comprehensive structural variant detection method that supports multiple sequencing data types and analysis modes, enabling accurate detection and genotyping of structural variants in genomes.
+| Input | Examples | Required arguments to `hitsv call` |
+| --- | --- | --- |
+| Long-read sequencing (LRS) | Oxford Nanopore (ONT), PacBio HiFi | `-r ref.fa -l long.bam` |
+| Assembly (ASM) | Genome or T2T assembly aligned to the reference | `-r ref.fa -l asm.bam -p ASM` |
+| Short-read sequencing (SRS) | Paired-end Illumina or BGI-T7 | `-r ref.fa -n short.bam -I ref.idx` |
+| Hybrid | Short reads and low-depth long reads from the same sample | `-r ref.fa -n short.bam -I ref.idx -l long.bam` |
 
-Key Features:
-- Supports structural variant detection and genotyping using pure long-read sequencing (LRS) data
-- Supports structural variant detection and genotyping using pure short-read sequencing (SRS) data
-- Supports hybrid structural variant detection by combining low-depth LRS data with SRS data
-- Precisely reconstructs inserted sequences through local sequence assembly
-- Supports structural variant detection from ultra-low depth (less than 5X) third-generation sequencing data
-- Supports multiple sequencing platforms, including ASM (T2T), ONT, PacBio, Illumina, BGI-T7, etc.
-- Provides strategies for complex structural variant (CSV) analysis of population samples
+HitSV can use long reads at coverage below 5×. Where paired short reads are also available, hybrid calling combines their evidence with the long reads in a single run.
 
-The structural variant (SV) detection results of HitSV tool on human sample HG002/3/4/5/6/7, the 1000 Genomes Project datasets and other species samples (including Macaca fascicularis, Mus musculus, Danio rerio, Drosophila melanogaster, Arabidopsis thaliana, Glycine max) are stored at https://github.com/hitbc/HitSV_call_results
-
-Table of Contents:
-
-* [Introduction](#introduction)
-* [Installation](#installation)
-  * [1. Directly Obtain and Deploy Precompiled Static Binary](#1-directly-obtain-and-deploy-precompiled-static-binary)
-  * [2. Compile HitSV from Source Code](#2-compile-gcsv-from-source-code)
-* [Usage](#usage)
-  * [1. Detect and Genotype Structural Variants Using Pure LRS Data](#1-detect-and-genotype-structural-variants-using-pure-lrs-data)
-    * [Whole Genome SV Detection](#whole-genome-sv-detection)
-    * [Chromosome 1 SV Detection](#chromosome-1-sv-detection)
-    * [Specific Region SV Detection (chr2: 11,500,000–18,500,000)](#specific-region-sv-detection-chr2-1150000018500000)
-  * [2. Detect and Genotype Structural Variants Using Pure SRS Data](#2-detect-and-genotype-structural-variants-using-pure-srs-data)
-    * [Whole Genome Detection](#whole-genome-detection)
-    * [Specific Region SV Detection (chrX: 11,500,000–18,500,000)](#specific-region-sv-detection-chrx-1150000018500000)
-  * [3. Hybrid SV Detection Combining Low-depth LRS Data and SRS Data](#3-hybrid-sv-detection-combining-low-depth-lrs-data-and-srs-data)
-  * [4. Multi-process Processing](#4-multi-process-processing)
-    * [Divide the Entire Genome into Different Regions for Simultaneous Variant Detection](#divide-the-entire-genome-into-different-regions-for-simultaneous-variant-detection)
-    * [Merge Variant Detection Result Files into a Complete File](#merge-variant-detection-result-files-into-a-complete-file)
-    * [Built-in Multi-process Script](#built-in-multi-process-script)
-  * [5. LRS error mode preset for local-assembly](#5-lrs-error-mode-preset-for-local-assembly)
-  * [6. Contig-to-Reference Alignment Parameters (Applicable to Both LRS and SRS)](#6-contig-to-reference-alignment-parameters-applicable-to-both-lrs-and-srs)
-  * [7. Output Parameters](#7-output-parameters)
-  * [8. Local Assembly for Specified Intervals](#8-local-assembly-for-specified-intervals)
-    * [Generate VCF Format Results](#generate-vcf-format-results)
-    * [Generate BED Format Results](#generate-bed-format-results)
-  * [9. Structural Variant Analysis for Population Samples](#9-structural-variant-analysis-for-population-samples)
-    * [9.1 Population Sample Complex Structural Variant (CSV) Clustering Analysis](#91-population-sample-complex-structural-variant-csv-clustering-analysis)
-    * [9.2 Population Sample Complex Structural Variant Region - MEI-TR Array Detection](#92-population-sample-complex-structural-variant-region-mei-tr-array-detection)
-    * [9.3 Population Sample Complex Structural Variant Region - Nested Variant Detection](#93-population-sample-complex-structural-variant-region-nested-variant-detection)
-* [Demo](#demo)
-* [Changelog](#Changelog)
-* [License](#license)
-* [Publications](#Publications)
-* [Contact](#Contact)
-
-## Introduction
-
-- HitSV is a sequence alignment-based structural variant detection tool (taking BAM files as input).
-- Detects and genotypes structural variants using pure LRS (long-read sequencing) data or assembly result data (ASM)
-- Detects and genotypes structural variants using pure SRS (short-read sequencing) data
-- Performs hybrid structural variant detection and genotyping by combining (low-depth) LRS data with SRS data
-- Precisely reconstructs inserted sequences through local sequence assembly
-- Supports structural variant detection from ultra-low depth (less than 5X) third-generation sequencing data
-
-HitSV supports data from common second-generation sequencing platforms (Illumina, BGI-T7, etc.) as well as data from common third-generation sequencing platforms, including ONT, PacBio sequencing data, or global assembly result data (such as ASM, T2T).
-HitSV demonstrates high detection rates and genotyping accuracy when using high-quality third-generation sequencing data (such as ONT-Q26, PacBio HiFi, etc.); at the same time, HitSV can also analyze third-generation sequencing data with higher error rates (error rates of approximately 3%-5%).
+The [HitSV call results repository](https://github.com/hitbc/HitSV_call_results) contains results for HG002–HG007, the 1000 Genomes Project and six other species, including macaque, mouse, zebrafish, fruit fly, Arabidopsis and soybean. Check the version associated with each dataset when comparing results.
 
 ## Installation
-HitSV provides precompiled static linked binary files. Use the following commands for quick deployment and execution:
 
-### 1. Directly Obtain and Deploy Precompiled Static Binary
+### Precompiled static binary
 
-```bash
-get latest release at "https://github.com/hitbc/HitSV/releases" 
-./HitSV --help
-```
-
-### 2. Compile HitSV from Source Code
+For Linux x86-64, use the static binary from the [HitSV releases page](https://github.com/hitbc/HitSV/releases). No Rust installation is needed to run it. The examples below use the executable name `hitsv`. From the directory containing the downloaded binary, adjust the source filename if necessary.
 
 ```bash
-git clone https://github.com/hitbc/HitSV/
-cd ./Release
-make clean
-make all -j 12
-./HitSV --help
+mkdir -p "$HOME/.local/bin"
+install -m 755 ./hitsv-3.0.0 "$HOME/.local/bin/hitsv"
+export PATH="$HOME/.local/bin:$PATH"
+hitsv --version
+hitsv --help
+hitsv call --help
 ```
+
+For this release, `hitsv --version` prints `hitsv 3.0.0`. In a local build tree, the versioned static binary is available at `bin/musl/hitsv-3.0.0`.
+
+### Building from source
+
+Building requires Rust 1.89 or later (edition 2024), Cargo, a C compiler, CMake, libclang and the matching **ksw2-rs 1.4.0** source. Place the authorized `ksw2-rs/` checkout alongside `hitsv-rs/`. The expected commit is recorded in [ksw2-rs.rev](hitsv-rs/upstream/ksw2-rs.rev). The source for this dependency is distributed separately.
+
+From the directory containing both projects, build a native executable with Cargo.
+
+```bash
+cd hitsv-rs
+cargo build --release --locked -p hitsv
+./target/release/hitsv --version
+```
+
+For a static Linux x86-64 build, install `musl-gcc`, musl headers and `readelf`. From `hitsv-rs/`, with the locked Cargo dependencies cached locally, run
+
+```bash
+rustup target add x86_64-unknown-linux-musl
+bash scripts/build-musl.sh test
+./target/x86_64-unknown-linux-musl/release/hitsv --version
+```
+
+If your distribution includes `build.sh` and `extras/cargo-vendor.tar.gz`, run `bash build.sh musl-test` from their parent project directory to use the bundled Cargo dependencies. The script tests the workspace and checks the static executable for dynamic dependencies.
 
 ## Usage
 
-HitSV supports multiple data inputs for SV detection, including pure LRS data, pure SRS data, or a combination of (low-depth) LRS data and SRS data.
+Use coordinate-sorted, indexed BAM or CRAM files aligned to the same reference FASTA. Keep sequence names, lengths and order consistent across the FASTA, alignment headers and repeat index. Prepare missing indexes with `samtools faidx ref.fa` and `samtools index sample.bam` (or the corresponding CRAM filename).
 
-In addition, you can quickly obtain SV detection results for specific regions by setting the local region to be detected. HitSV does not provide built-in multi-threaded parallelization; users can divide entire chromosomes into multiple different regions and run multiple HitSV instances in parallel to achieve multi-process parallelization.
+### Long reads and assemblies
 
-For different types of third-generation sequencing data, HitSV provides different preset parameter settings to optimize detection and genotyping accuracy. "ONT_Q20" and "HIFI" can be used for data with error rates below 1%, and "ERR_PRONE" can be used for data with error rates between 1% and 6%.
-
-### 1. Detect and Genotype Structural Variants Using Pure LRS Data
-
-Introduce LRS data or assembly result data (ASM) for detection by setting the -l parameter.
-
-#### Whole Genome SV Detection
+Choose the long-read preset with `-p`. Each command below is an independent whole-genome example.
 
 ```bash
-HitSV call -l sample.LRS.bam -r ref.fa -o output.vcf 2> /dev/null
+# PacBio HiFi
+hitsv call -r ref.fa -l sample.hifi.bam -p HIFI -t 8 -o hifi.vcf.gz
+
+# High-accuracy ONT
+hitsv call -r ref.fa -l sample.ont.cram -p ONT_Q20 -t 8 -o ont.vcf.gz
+
+# Noisier long reads
+hitsv call -r ref.fa -l sample.noisy.bam -p ERR_PRONE -t 8 -o noisy.vcf.gz
+
+# Assembly aligned to the reference
+hitsv call -r ref.fa -l sample.asm.bam -p ASM -t 8 -o asm.vcf.gz
 ```
 
-#### Chromosome 1 SV Detection
+### Short reads
 
-Parameters -S and -E represent the start and end chromosome IDs, respectively. Note that chromosome IDs are 0-based.
+Build the local repeat index once per reference FASTA. Every call with `-n` requires this index through `-I`. The FASTA index `ref.fa.fai` serves a separate purpose.
 
 ```bash
-HitSV call -S 0 -E 0 -l sample.LRS.bam -r ref.fa -o output.vcf 2> /dev/null
+hitsv srs-index-repeats ref.fa > ref.idx
+hitsv call -r ref.fa -n short.bam -I ref.idx -t 8 -o short.vcf.gz
 ```
 
-#### Specific Region SV Detection (chr2: 11,500,000–18,500,000)
+For repeated analyses of the same sample, you can save the short-read statistics and prepare a BAM of distant pairs. This includes pairs on different chromosomes and distant pairs on the same chromosome. Sort and index the extracted BAM before passing it to `-L`.
 
 ```bash
-HitSV call -S 1 -E 1 -s 11500000 -F 18500000 -l sample.LRS.bam -r ref.fa -o output.vcf 2> /dev/null
+hitsv srs-stats ref.fa short.bam > short.stats.json
+hitsv srs-extract-pairs -t 8 ref.fa short.bam pairs.bam
+samtools sort -o pairs.sorted.bam pairs.bam
+samtools index pairs.sorted.bam
+
+hitsv call -r ref.fa -n short.bam -I ref.idx \
+    -T short.stats.json -L pairs.sorted.bam -t 8 -o short.prepared.vcf.gz
 ```
 
-Note: Chromosome IDs and positions are 0-based. By default, whole-genome SV detection is performed.
+Without `-T`, HitSV estimates depth, read length and insert sizes at startup. For a small regional BAM, supply statistics estimated from the corresponding full library. Reuse `-T` and `-L` only with the matching short-read data.
 
-### 2. Detect and Genotype Structural Variants Using Pure SRS Data
+### Hybrid calling
 
-Before analysis, we recommend using `HitSV srs_fa_stat` to pre-calculate local repeat complexity information for the reference genome. Pre-built results for common human reference genomes grch38 and hg37d5 are available at [GRCh38.stat.txt.gz](https://github.com/hitbc/HitSV/blob/main/demo_HitSV/GRCh38.stat.txt.gz) and [hs37d5.stat.txt.gz](https://github.com/hitbc/HitSV/blob/main/demo_HitSV/hs37d5.stat.txt.gz), which need to be decompressed before use.
-
-When conducting large-scale sequence research or analyzing complete genomes, use `HitSV srs_trans_reads` to preprocess SRS data to reduce I/O requirements and accelerate analysis; this command does not affect variant detection results but significantly improves analysis speed.
-
-#### Whole Genome Detection
+Provide both alignment files in the same command. The repeat index is required. The statistics and distant-pair BAM from [Short reads](#short-reads) are optional.
 
 ```bash
-HitSV srs_fa_stat ref.fa > ref.stat.txt
-HitSV srs_trans_reads ref.fa sample.SRS.bam TL.bam 
-samtools sort --output-fmt=BAM -o TL.sort.bam TL.bam
-samtools index TL.sort.bam
-HitSV call -n sample.SRS.bam -L TL.sort.bam -r ref.fa -I ref.stat.txt -o output.vcf 2> /dev/null
+hitsv call -r ref.fa -l sample.hifi.bam -p HIFI \
+    -n short.bam -I ref.idx -T short.stats.json -L pairs.sorted.bam \
+    -t 8 -o hybrid.vcf.gz --log-file hybrid.log
 ```
 
-#### Specific Region SV Detection (chrX: 11,500,000–18,500,000)
+Use `-k FILE` to supply a compatible k-mer profile for hybrid polishing. To reuse previously discovered short-read candidates, add `-Y short.vcf.gz` with `-n`. HitSV reads the first sample's `GT` and `SR` from biallelic HitSV records and still uses the short reads for hybrid evidence.
+
+### Multithreading
+
+Use **`hitsv call -t N`** or **`--threads N`** for LRS, ASM, SRS and hybrid calling. The default is 1. Choose a positive integer within your CPU allocation.
+
+| Command or scope | What `-t 8` does |
+| --- | --- |
+| `hitsv call` on a whole genome | Processes up to eight reference sequences concurrently |
+| `hitsv call -S 0 -E 2` | Uses at most three calling workers for those three header IDs |
+| `hitsv call -S 0 -E 0` | Uses one calling worker, even for a large chromosome |
+| `hitsv srs-extract-pairs` | Sets the total CPU budget for pair extraction to eight |
+
+HitSV assigns each chromosome or reference contig to one worker. It can start expensive chromosomes early and writes results in reference order through a single writer. One invocation produces one output file. You can retire the per-chromosome loop, `-H` and manual VCF concatenation from the 2.x workflow.
 
 ```bash
-HitSV call -S 22 -E 22 -s 11500000 -F 18500000 -n sample.SRS.bam -I ref.stat.txt -r ref.fa -o output.vcf 2> /dev/null
+# One job allocated 16 CPUs, with a separate progress log
+hitsv call -r ref.fa -l sample.hifi.bam -p HIFI \
+    --threads 16 --log-level info --log-file sample.log -o sample.vcf.gz
 ```
 
-### 3. Hybrid SV Detection Combining Low-depth LRS Data and SRS Data
+When running several samples concurrently, divide the available CPUs among jobs. For example, on 16 allocated CPUs, start with two samples at `-t 8` each. More workers can increase memory and I/O demand. Reduce `-t` if memory is limited. `--alignment-memory-mib` defaults to 64 MiB of working space **per alignment**. Total memory also includes reads, results and retained buffers.
 
-Provide both LRS and SRS datasets in a single HitSV-call to leverage their complementary advantages:
+### Chromosomes and regions
+
+Omit region options for a whole-genome call. `-S` and `-E` select the first and last **zero-based alignment header IDs**. `-s` and `-F` are **zero-based, inclusive** positions on the first and last selected sequences. To restrict both ends to one chromosome, always set `-S` and `-E` to the same ID.
 
 ```bash
-HitSV call -l sample.LRS.bam -n sample.SRS.bam -L TL.sort.bam -r ref.fa -I ref.stat.txt -o output.vcf 2> /dev/null
+# List zero-based IDs and sequence names in alignment header order
+samtools view -H sample.hifi.bam | awk '$1 == "@SQ" {print i+0, $2; i++}'
+
+# First sequence in the header
+hitsv call -r ref.fa -l sample.hifi.bam -p HIFI -S 0 -E 0 -o first.vcf
+
+# Positions 11,500,000 through 18,500,000 on the second sequence
+hitsv call -r ref.fa -l sample.hifi.bam -p HIFI \
+    -S 1 -E 1 -s 11500000 -F 18500000 -o region.vcf
+
+# Short reads on chrX, assuming chrX has header ID 22
+hitsv call -r ref.fa -n short.bam -I ref.idx \
+    -S 22 -E 22 -s 11500000 -F 18500000 -o region.short.vcf
 ```
 
+For example, the first million bases correspond to `-s 0 -F 999999`. VCF `POS` uses one-based coordinates.
 
-### 4. Multi-process Processing
+## Calling options and output
 
-HitSV does not directly support multi-threaded variant detection. Multi-process parallelization can be achieved by dividing chromosomes into different regions and running multiple HitSV instances in parallel. After all parallel jobs complete, the per-chromosome VCF results are merged into a single output file.
+### Long-read and contig alignment presets
 
-Using the following multi-process processing method:
+Use `-p` (`--long-read-preset`) to describe the **input reads or assembly**. Use `-P` (`--contig-alignment-preset`) to describe the **expected divergence between assembled contigs and the reference**. These choices are independent.
 
-#### Divide the Entire Genome into Different Regions for Simultaneous Variant Detection
+| Option | Use |
+| --- | --- |
+| `-p ONT_Q20` | High-accuracy ONT reads (default) |
+| `-p HIFI` | PacBio HiFi reads, also accepted as `CCS` |
+| `-p ERR_PRONE` | Noisier long reads. Disables nearby small-variant output |
+| `-p ASM` | Aligned assembly sequences |
+| `-P asm5` | Closely matching sequences, including typical human samples (default) |
+| `-P asm10` | Moderate sample-to-reference divergence |
+| `-P asm20` | Higher sample-to-reference divergence |
+| `-P m2` | HitSV scoring profile `1,15,18,3,65,1` |
+
+### Output and logging
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `-o, --output FILE` | stdout | Write results to a file. VCF filenames ending in `.gz`, `.bgz` or `.bgzf` enable BGZF compression |
+| `-B, --output-format FORMAT` | `VCF` | VCF v4.2 or `PURE_STR` local assembly text with `-l` |
+| `-m, --min-sv-len BP` | 25 | Minimum reported SV length. Use `-m 50` for a 50 bp SV threshold |
+| `-v, --emit-small-variants 0\|1` | 1 | Emit nearby small variants associated with long-read SVs, except in `ERR_PRONE` |
+| `-f, --emit-phased-gt 0\|1` | 1 | Emit phased GT notation. Use `-f 0` for unphased genotypes |
+| `-H, --no-header` | off | Omit the VCF header |
+| `--log-level LEVEL` | `info` unless set by `RUST_LOG` | Choose `off`, `error`, `warn`, `info`, `debug` or `trace`. Use `debug` to inspect scheduling |
+| `--log-file FILE` | stderr | Append logs to a separate file. Fatal command errors still go to stderr |
+
+With `-f 1`, HitSV can assign allele order deterministically when local phase evidence is missing. A phased separator alone does not establish phase between sites.
+
+Use `-o sample.vcf.gz` for compressed output. Shell redirection such as `> sample.vcf.gz` writes plain text. HitSV does not create a VCF index. If needed, index a coordinate-sorted BGZF VCF separately with `tabix -p vcf sample.vcf.gz`.
+
+### DUP and INV candidate annotations
+
+By default, HitSV marks candidate adjacent duplications and in-place inversions with `HITSV_CAND=DUP` or `HITSV_CAND=INV` in VCF INFO. A record carrying both `SVTYPE=INS` and `HITSV_CAND=DUP` remains an insertion. Annotation preserves the original coordinates, alleles, genotypes and record order. Several records may describe one event.
+
+The annotation threshold is **50 bp** by default. Adjust it with `--annotation-min-len` or disable annotation with `--no-annotation`. The independent `-m` threshold controls SV reporting.
+
+## Local assembly for specified intervals
+
+Use `-b, --force-assembly-bed` with long reads or aligned assemblies to replace long-read signal discovery with specified intervals. Supply chromosome name, start and end in the first three BED columns. Use the same reference names across samples.
 
 ```bash
-HitSV call -S 0 -E 0 -l sample.LRS.bam -r ref.fa -o chr1.vcf 2> /dev/null
-.....
-HitSV call -S 22 -E 22 -H -l sample.LRS.bam -r ref.fa -o chrX.vcf 2> /dev/null
-HitSV call -S 23 -E 23 -H -l sample.LRS.bam -r ref.fa -o chrY.vcf 2> /dev/null
+# Report variants in VCF
+hitsv call -r ref.fa -l sample.hifi.bam -p HIFI -b regions.bed -o forced.vcf
+
+# Export assembled sequences for population analysis
+mkdir -p sampleA
+hitsv call -r ref.fa -l sample.hifi.bam -p HIFI -b regions.bed \
+    -B PURE_STR -o sampleA/contigs.txt
 ```
 
-#### Merge Variant Detection Result Files into a Complete File
+Both `-b` and `PURE_STR` require `-l`. In hybrid mode, `-b` also skips short-read discovery. Candidates supplied with `-Y` are still used. For ordinary regional discovery, use [chromosome and position options](#chromosomes-and-regions).
+
+## Population analysis
+
+### Comparing local haplotypes and complex SVs
+
+1. Call each sample and identify regions of interest. Use `hitsv tools complex-sv-regions --help` for the haplotype-specific 500 bp window analysis.
+2. Run the same BED intervals on each sample with `-B PURE_STR`. Save each sample in its own named directory.
+3. List one contig file per line in `contigs.list`, for example `sampleA/contigs.txt` and `sampleB/contigs.txt`. Group sequences by interval.
+4. Annotate each region FASTA with RepeatMasker and Tandem Repeats Finder (TRF, `-ngs` format). Compare local haplotypes and examine clustered and nested variants.
 
 ```bash
-cat chr1.vcf > output.vcf
-.....
-cat chrX.vcf >> output.vcf
-cat chrY.vcf >> output.vcf
+hitsv tools group-contigs-by-region contigs.list regions/ ref.fa
+# For one annotated region, substitute the actual filenames and platform (HPRC or ONT)
+hitsv tools joint-contig-analysis region.fa region.fa.out region.trf HPRC
 ```
 
-This method is applicable to all analysis types (pure LRS, pure SRS, hybrid).
-
-#### Built-in Multi-process script
-
-The script HitSV_multy_process.sh provides an example showing how to divide the entire genome into different regions and run HitSV instances in parallel to achieve multi-process parallel variant detection.
-
-#### Requirements
-
-- [HitSV](https://github.com/hitbc/HitSV) binary
-- [samtools](https://github.com/samtools/samtools) (required for SRS and Hybrid modes)
-- Bash 4.0+
-
-
-#### Usage
-
-```
-bash HitSV_multy_process.sh <MODE> [options]
-```
-
-#### Modes
-
-| Mode | Description |
-|------|-------------|
-| `LRS` | Long-read sequencing only |
-| `SRS` | Short-read sequencing only |
-| `Hybrid` | Combined SRS + LRS analysis |
-
-#### Options
-
-| Flag | Parameter | Description | Required By |
-|------|-----------|-------------|-------------|
-| `-t` | TOOL | Path to HitSV binary | All modes |
-| `-w` | WORK_DIR | Working directory (created if not exists) | All modes |
-| `-r` | REF | Reference genome FASTA | All modes |
-| `-P` | PRESET_KSW | Contig-to-reference alignment preset (`asm5`, `asm10`, `asm20`) | All modes |
-| `-i` | FA_IDX | Reference genome stat file (from `HitSV srs_fa_stat`) | SRS, Hybrid |
-| `-p` | PRESET | LRS error mode preset (`ONT_Q20`, `HIFI`, `ERR_PRONE`, `ASM`) | LRS, Hybrid |
-| `-n` | INPUT_SRS | SRS input BAM file | SRS, Hybrid |
-| `-l` | INPUT_LRS | LRS input BAM file | LRS, Hybrid |
-| `-m` | MAX_PARALLEL | Maximum parallel jobs (default: `20`) | Optional |
-| `-c` | MAX_CHR | Maximum chromosome index, 0-based (default: `2000`) | Optional |
-
-#### LRS Mode Examples
+For mobile element and tandem repeat (MEI–TR) arrays, run the [single-region Python script](py/mei_tr_array_single_region_detection.py) with both annotation files.
 
 ```bash
-bash HitSV_multy_process.sh LRS \
-    -t /path/to/HitSV \
-    -p ONT_Q20 \
-    -P asm5 \
-    -l sample.LRS.bam \
-    -w ./work_lrs \
-    -r ref.fa
+python3 py/mei_tr_array_single_region_detection.py -f region.fa.out region.trf
 ```
 
-#### SRS Mode Examples
+### Merging calls and genotyping samples
+
+`hitsv cohort-merge` uses the joint VCF header to determine sample order and reads per-sample VCFs from a directory. `hitsv cohort-genotype` genotypes one short-read sample against a candidate VCF or the merged TSV. The final argument is a zero-based sample ID.
 
 ```bash
-bash HitSV_multy_process.sh SRS \
-    -t /path/to/HitSV \
-    -P asm5 \
-    -n sample.SRS.bam \
-    -w ./work_srs \
-    -r ref.fa \
-    -i ref.stat.txt
+hitsv cohort-merge ref.fa joint.vcf sample_vcfs/ > cohort.tsv
+hitsv cohort-genotype ref.fa cohort.tsv short.bam ref.idx 0 > sample0.vcf
 ```
-#### Hybrid Mode Examples
+
+Both commands process all FASTA sequences by default. Use `--contig-list FILE` with one FASTA sequence name per line to limit the analysis.
+
+## HG002 demo
+
+Run the following commands from the project root with `hitsv` on your PATH. The [demo directory](demo/) contains a 1 Mb reference segment, a PacBio HiFi subset around position 869,000 on chromosome 1 (approximately 10×) and paired Illumina reads (approximately 60×). The supplied JSON provides library statistics that are difficult to estimate from a small subset.
 
 ```bash
-bash HitSV_multy_process.sh Hybrid \
-    -t /path/to/HitSV \
-    -p ONT_Q20 \
-    -P asm5 \
-    -n sample.SRS.bam \
-    -l sample.LRS.bam \
-    -w ./work_hybrid \
-    -r ref.fa \
-    -i ref.stat.txt
+mkdir -p demo-results
+ref=demo/hs37d5_1_0_1000000.fa
+long=demo/LRS_HG002_1_869000_870000_10X_demo.bam
+short=demo/SRS_HG002_1_0_1000000_60X_demo.bam
+stats=demo/SRS_HG002_stat.json
+
+hitsv srs-index-repeats "$ref" > demo-results/ref.idx
+
+hitsv call -r "$ref" -S 0 -E 0 -s 0 -F 999999 \
+    -l "$long" -p HIFI -o demo-results/lrs.vcf
+
+hitsv call -r "$ref" -S 0 -E 0 -s 0 -F 999999 \
+    -n "$short" -I demo-results/ref.idx -T "$stats" -o demo-results/srs.vcf
+
+hitsv call -r "$ref" -S 0 -E 0 -s 0 -F 999999 \
+    -l "$long" -p HIFI -n "$short" -I demo-results/ref.idx -T "$stats" \
+    -o demo-results/hybrid.vcf
+
+grep -vc '^#' demo-results/*.vcf
 ```
 
-#### Custom Chromosome Count
+With the bundled inputs and HitSV 3.0.0, the example produces 14 LRS, 21 SRS and 33 hybrid VCF records. These counts include any emitted small variants. The demo covers only one reference sequence, so it uses one calling worker at any thread setting.
 
-For organisms with a known number of chromosomes (e.g., human: 22 autosomes + X + Y = 24, 0-based index 0–23):
+## Migrating from 2.0.4
 
-```bash
-bash HitSV_multy_process.sh LRS \
-    -c 23 \
-    -t /path/to/HitSV \
-    -p HIFI \
-    -P asm5 \
-    -l sample.LRS.bam \
-    -w ./work_lrs \
-    -r ref.fa
-```
+Replace the old `HitSV_multy_process.sh` workflow with a direct `hitsv call`. The wrapper's options and the caller's options have different meanings.
 
-## Workflow
+| 2.x wrapper | 3.0.0 equivalent |
+| --- | --- |
+| `LRS`, `SRS` or `Hybrid` mode | Select inputs with `-l`, `-n -I` or both |
+| `-t /path/to/HitSV` | Invoke `/path/to/hitsv call` directly |
+| `-m 8` for eight processes | Use `-t 8` for up to eight chromosome workers. Caller `-m` sets SV length in bp |
+| `-i ref.stat.txt` | Use uppercase `-I ref.idx` with the matching repeat index |
+| `-c 23` | Use `-S 0 -E 23` for the first 24 header entries, or omit both for all sequences |
+| `-w work/` | Create the directory and set `-o work/sample.vcf.gz --log-file work/sample.log` |
 
-The script executes the following steps depending on the selected mode:
+For short reads, the old wrapper also prepared auxiliary files. Run [short-read preparation](#short-reads) explicitly when reusing statistics or distant pairs.
 
-```
-┌─────────────────────────────────────────────┐
-│              Parse & Validate Args           │
-└────────────────────┬────────────────────────┘
-                     │
-         ┌───────────▼───────────┐
-         │  SRS or Hybrid mode?  │
-         └───┬─────────────┬─────┘
-            Yes            No (LRS)
-             │               │
-┌────────────▼──────────┐    │
-│ srs_bam_stat          │    │
-│ srs_trans_reads       │    │
-│ samtools sort + index │    │
-└────────────┬──────────┘    │
-             │               │
-┌────────────▼───────────────▼──┐
-│  Parallel per-chromosome call │
-│  seq 0..MAX_CHR | xargs -P   │
-└────────────────┬──────────────┘
-                 │
-┌────────────────▼──────────────┐
-│  Merge PART_*_D.vcf → VCF    │
-└───────────────────────────────┘
-```
+| Legacy command or option | Preferred spelling in 3.0.0 |
+| --- | --- |
+| `srs_fa_stat` | `srs-index-repeats` |
+| `srs_bam_stat` | `srs-stats` |
+| `srs_trans_reads` | `srs-extract-pairs` |
+| `--LRS_preset` | `--long-read-preset` |
+| `--Contig_aln_preset` | `--contig-alignment-preset` |
+| `--FC_BED` | `--force-assembly-bed` |
+| `--random_phasing` | `--emit-phased-gt` |
 
-1. **Parallel Calling**: Dispatches HitSV `call` for each chromosome index (0 to `MAX_CHR`) in parallel, up to `MAX_PARALLEL` concurrent jobs. Each job writes its output to `PART_<chr>_D.vcf`.
-
-2. **Merge**: Concatenates all per-chromosome VCF files into a single `HitSV.vcf`, preserving the VCF header from chromosome 0.
-
-## Output
-
-All output is written to the specified `WORK_DIR`:
-
-| File | Description |
-|------|-------------|
-| `HitSV.vcf` | Final merged VCF result |
-| `PART_<i>_D.vcf` | Per-chromosome VCF (intermediate) |
-| `D_ALL.log` | Overall progress log |
-
-#### Parameter Reference for HitSV Call
-
-For details on HitSV-specific parameters (e.g., `-p` presets, `-P` alignment presets), refer to the [HitSV documentation](https://github.com/hitbc/HitSV#usage).
-
-
-
-### 5. LRS error mode preset for local-assembly
-
-- `--LRS_preset ONT_Q20` or `-p ONT_Q20`: Used to preset the type of input third-generation sequencing data. The default value is high-quality ONT dataset (ONT_Q20), and other available preset parameters include "ASM", "HIFI", and "ERR_PRONE". "ASM" is used for assembled result data, "ONT_Q20" and "HIFI" can be used for data with error rates below 1%, and "ERR_PRONE" can be used for data with error rates between 1% and 10%.
-
-### 6. Contig-to-Reference Alignment Parameters (Applicable to Both LRS and SRS)
-
---Contig_aln_preset asm5 or -P asm5: Specifies the preset alignment parameters for contig-to-reference realignment via ksw2. This setting controls alignment sensitivity according to the expected sequence divergence between the sample and the reference genome, and is used for both long-read (LRS) and short-read (SRS) data analysis. Available presets are:
-
-asm5 (default): uses -A1 -B19 -O39,81 -E3,1. Optimized for species with low sequence divergence, such as human.
-
-asm10: uses -A1 -B9 -O16,41 -E2,1. Suitable for most species, including soybean, mouse, and monkey.
-
-asm20: uses -A1 -B4 -O6,26 -E2,1. Recommended for species with high sequence divergence, such as zebrafish or maize.
-The default value is asm5.
-
-### 7. Output Parameters
-
-- `-B, --output_format` : Specifies the format of the SV callset. Accepted values are VCF (default) and PURE_STR. The VCF option produces a standard VCF v4.2 file. The PURE_STR option writes the assembled contigs around SVs.
-
-- `-f, --random_phasing` : Enables random phasing of heterozygous SVs. When set to 1 (default), unphased heterozygous genotypes (0/1) are randomly resolved to either 0|1 or 1|0, while homozygous alternative genotypes (1/1) are output as 1|1. All heterozygous variants residing on the same locally assembled contig are phased consistently. Set to 0 to output unphased genotypes without random assignment.
-
-- `-m, --MIN_SV_len` : Minimum length (in bp) for a structural variant to be reported. Variants shorter than this threshold are discarded.
-
-- `-v, --Small_var` : Controls the output of small variants (SNPs and INDELs) flanking detected SVs. When enabled (1, default), small variants that can be unambiguously phased to the same local haplotype as the SV are included in the output. This option is automatically ignored (treated as 0) in ERR_PRONE mode, where the high base‑calling error rate makes reliable small‑variant calling infeasible. Set to 0 to suppress small‑variant output in all modes.
-
-- `-o, --output` : Path to the output file. If not specified, results are written to standard output (stdout).
-
-- `-H, --no-header` : Suppress the VCF header (meta‑information lines and column header line) in the output. This flag is useful when concatenating results from multiple runs or when the header is not required for subsequent analysis.
-
-Note on ERR_PRONE mode: Because the -v option relies on accurate base‑level alignments, it is automatically disabled when using -p ERR_PRONE.
-
-### 8. Local Assembly for Specified Intervals
-
-When specifying intervals with the following parameters (-b --FC_BED), HitSV generates local assembly sequences for specific intervals. This function only applies to ASM and LRS datasets, not to SRS datasets, and the length of each specified interval cannot exceed 50,000 bp.
-
-#### Generate VCF Format Results
-
-The generated results are stored in VCF format, with contigs stored in the INFO field:
-
-```bash
-HitSV call -b region.bed -l sample.LRS.bam -r ref.fa -o output.vcf 2> /dev/null
-```
-
-#### Generate Local Assembly Results
-
-The generated local contig results are stored in BED format for analysis of completed assembly data:
-
-```bash
-HitSV call -B BED -b region.bed -l sample.LRS.bam -B PURE_STR -r ref.fa -o output.txt 2> /dev/null
-```
-
-### 9. Structural Variant Analysis for Population Samples
-
-This function is used to analyze the structural variant structure of population samples within specific chromosomal intervals. It is particularly designed to address the detection of complex structural variants (CSV). HitSV directly analyzes the local haplotype sequence information (local contigs) of population samples instead of being based on VCF, avoiding the loss of some details when generating VCF, thereby better detecting and analyzing the complex structural variant composition of population samples. This function only applies to ASM and LRS datasets, not to SRS datasets, and the length of each specified interval cannot exceed 50,000 bp.
-
-#### 9.1 Population Sample Complex Structural Variant (CSV) Clustering Analysis
-
-General steps:
-
-1. Perform single-sample variant detection for all samples;
-2. Based on the single-sample variant detection results, identify genomic intervals of interest;
-3. Use the (-b --FC_BED) parameter to perform local assembly on each sample in each genomic interval of interest to generate local contigs;
-4. Annotate the structure of all local contigs using the TRF algorithm and repeat Masker algorithm;
-5. Based on the clustering algorithm for similar contigs, cluster similar contigs together and analyze the complex structural variant composition of population samples.
-
-Refer to "cohort_csv_analysis.md" for the complete workflow.
-
-#### 9.2 Population Sample Complex Structural Variant Region - MEI-TR Array Detection
-
-1. Re-call local contig sequences for each sample based on BED files;
-2. Contig sequence RM and TRF annotation;
-3. SV-TR array detection;
-
-Refer to "py/mei_tr_array_single_region_detection.py" for the complete workflow.
-
-Based on workflow 9.1, obtain the variant annotation results from repeat Masker: [region].fa.out, then execute:
-
-```bash
-python3 ./py/mei_tr_array_single_region_detection.py region.fa.out
-```
-
-#### 9.3 Population Sample Complex Structural Variant Region - Nested Variant Detection
-
-1. Re-call local contig sequences for each sample based on BED files;
-2. Contig sequence RM and TRF annotation;
-3. Nested variant detection;
-
-Obtain nested variant detection results based on the result file "nestedStructures.log" from workflow 9.1.
-
-## Demo
-
-Demo data provides a fragment (1:869000-870000) from GIAB's HG002 real dataset, including demo Pacbio HiFi dataset (average 10x depth) and demo Illumina data (average 60x depth).
-
-Due to the small size of the demo data, the insertion fragment size distribution of the Illumina dataset cannot be effectively calculated. Therefore, an additional file `SRS_HG002_stat.json` is provided to indicate the depth and insertion fragment size distribution statistics of the Illumina dataset (-T SRS_HG002_stat.json). In general usage scenarios (such as WGS), there is no need to provide this file or parameter.
-
-The parameters `-S 0 -E 0 -s 0 -F 1000000` limit the actual region for variant detection to 1:1-1000000.
-
-```bash
-cd ./demo_HitSV/
-# Obtain reference analysis files
-zcat hs37d5.stat.txt.gz > hs37d5.stat.txt
-# LRS SV detection
-HitSV call -S 0 -E 0 -s 0 -F 1000000 -r hs37d5_1_0_1000000.fa -o lrs_demo.vcf -p HIFI -l LRS_HG002_1_869000_870000_10X_demo.bam
-# SRS SV detection
-HitSV call -S 0 -E 0 -s 0 -F 1000000 -T SRS_HG002_stat.json -r hs37d5_1_0_1000000.fa -o srs_demo.vcf -I hs37d5.stat.txt -n  SRS_HG002_1_869000_870000_60X_demo.bam
-# Hybrid SV detection
-HitSV call -S 0 -E 0 -s 0 -F 1000000 -T SRS_HG002_stat.json -r  hs37d5_1_0_1000000.fa -o hybrid_demo.vcf -I hs37d5.stat.txt -n SRS_HG002_1_869000_870000_60X_demo.bam -l LRS_HG002_1_869000_870000_10X_demo.bam -p HIFI
-```
+The spellings in the left column remain available as aliases. Remove `call -e` (`--MAX_read_ERR_RATE`) and `-R` from old commands. Version 3.0.0 supports germline calling only. Somatic calling and its dedicated options have been removed.
 
 ## Changelog
 
-### v2.0.2 2026-04-09
+### v3.0.0
 
-Fixed bug: A bug was identified, fixed, and the relevant update has been pushed to GitHub.
-When performing variant calling on next-generation sequencing (NGS) data, a local repeat rate file R for the reference genome is required as input. Previously, if this file was not provided, the program would still run, but errors might occur under certain circumstances. Now, when processing NGS data, the program will check for this file and terminate execution if the file is not found, thus avoiding potential issues.
+- **Under 4 minutes on 8 cores for 30× HiFi.** The pre-release Rust caller completed HG002 whole-genome SV calling in 197.8 seconds with 3.15 GiB peak RSS. The 30× ONT run took 5 min 2 s.
+- Reimplemented germline SV calling in Rust with chromosome-level parallelism and ordered output.
+- Improved repeat-region candidate selection, breakpoint placement and genotype evidence review.
+- Added DUP and INV candidate annotations, BGZF output by filename and configurable logging.
+- Updated command names, help and cohort processing across reference sequences. See the [full performance and feature comparison](IMPROVEMENTS-v3.0.0.md) for datasets, build versions and limitations.
 
-### v2.0.4 2026-06-24
+### v2.0.4 (2026-06-24)
 
-Implementation updates for diverse datasets. To support datasets with broader read-quality profiles and reference-to-sample divergence, we added several implementation options to HitSV. First, an optional contig-polishing step was added after local assembly to improve candidate contigs reconstructed from lower-accuracy long reads, such as ONT reads generated by older chemistries or ultralong-read protocols. Second, candidate-contig realignment was extended to support minimap2 assembly-alignment presets corresponding to different sequence-divergence levels. The ASM5 setting was used as the default for human datasets, whereas ASM10 or ASM20 was used when evaluating non-human species with larger divergence between the analyzed assembly and the reference genome. These options were used only to improve alignment robustness and allele reconstruction across datasets; the same repeat-aware signature-recognition framework was retained across human and non-human benchmarks.
+Added contig polishing for lower-accuracy long reads and alternative realignment presets for datasets with greater sample-to-reference divergence.
+
+### v2.0.2 (2026-04-09)
+
+Added a check for the required local repeat index when processing short reads.
 
 ## License
 
-This project is protected by the [GNU GPL v3](LICENSE) license.
+HitSV is licensed under the [GNU General Public License v3.0](hitsv-rs/LICENSE). See [third-party notices](hitsv-rs/NOTICE.md) for dependency information.
 
 ## Publications
 
-Li, G., Liu, Y., Zhang, A. et al. Structural variant detection across sequencing technologies. *Nat Biotechnol* (2026). https://doi.org/10.1038/s41587-026-03332-9
+Li, G., Liu, Y., Zhang, A. et al. [Structural variant detection across sequencing technologies](https://doi.org/10.1038/s41587-026-03332-9). *Nature Biotechnology* (2026).
 
 ## Contact
-- **Gaoyang Li (李高阳)**
-- Email: harryrosellegustav@gmail.com
-- WeChat: fenghe728
 
-Feel free to reach out via either channel.
+**Gaoyang Li (李高阳)**  
+Email: [harryrosellegustav@gmail.com](mailto:harryrosellegustav@gmail.com)  
+WeChat: fenghe728

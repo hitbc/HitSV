@@ -79,9 +79,17 @@ hitsv call --help
 
 For this release, `hitsv --version` prints `hitsv 3.0.0`. In a local build tree, the versioned static binary is available at `bin/musl/hitsv-3.0.0`.
 
+### Anaconda
+
+Install HitSV via [Anaconda](https://anaconda.org/fengheli/hitsv) on Linux x86-64 with a single command:
+
+```bash
+conda install -c fengheli hitsv
+```
+
 ### Building from source
 
-Building requires Rust 1.89 or later (edition 2024), Cargo, a C compiler, CMake, libclang and the matching **ksw2-rs 1.4.0** source. Place the authorized `ksw2-rs/` checkout alongside `hitsv-rs/`. The expected commit is recorded in [ksw2-rs.rev](hitsv-rs/upstream/ksw2-rs.rev). The source for this dependency is distributed separately.
+Building requires Rust 1.89 or later (edition 2024), Cargo, a C compiler, CMake and libclang. The precompiled alignment library (`sw_lib`) is included in the repository. Cargo automatically downloads the required dependencies during compilation.
 
 From the directory containing both projects, build a native executable with Cargo.
 

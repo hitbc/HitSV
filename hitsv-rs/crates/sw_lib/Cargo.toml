@@ -1,0 +1,6 @@
+[package]
+name = "sw_lib"
+version = "1.0.0"
+edition.workspace = true
+publish = false
+links = "sw_lib"

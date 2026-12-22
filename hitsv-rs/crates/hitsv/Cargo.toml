@@ -1,0 +1,33 @@
+[package]
+name = "hitsv"
+version = "3.0.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Germline structural variant detection from short and long reads"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4.6", features = ["derive"] }
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+hitsv-annotation = { path = "../hitsv-annotation" }
+sw_lib = { path = "../sw_lib" }
+memchr = "2.8"
+mimalloc = "=0.1.52"
+rayon = "1.12"
+rustc-hash = "2.1"
+rust-htslib = { version = "=1.0.2", default-features = false, features = ["libdeflate"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+# Parse the caller's output with an independent VCF implementation.
+noodles-vcf = "0.93"
+
+[[bench]]
+name = "dna"
+harness = false

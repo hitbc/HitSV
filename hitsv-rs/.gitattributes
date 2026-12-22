@@ -1,0 +1,4 @@
+# Preserve checksums of the tabular fixtures and the shell entry points.
+*.tsv text eol=lf
+*.sh text eol=lf
+*.a binary

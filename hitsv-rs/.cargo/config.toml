@@ -1,0 +1,3 @@
+# The cluster's /usr/bin/cc is too old to compile mimalloc. Honour an explicit CC.
+[env]
+CC = { value = "gcc", force = false }

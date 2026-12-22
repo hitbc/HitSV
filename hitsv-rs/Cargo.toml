@@ -1,0 +1,19 @@
+[workspace]
+members = ["crates/hitsv", "crates/hitsv-annotation", "crates/sw_lib"]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.89"
+publish = false
+license = "GPL-3.0-only"
+
+# Avoid unsupported DWARF flags from the host assembler for this C dependency.
+[profile.dev.package.libmimalloc-sys]
+debug = false
+
+[profile.dev.package.libz-sys]
+debug = false
+
+[profile.dev.package.hts-sys]
+debug = false

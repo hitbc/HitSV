@@ -354,7 +354,7 @@ The spellings in the left column remain available as aliases. Remove `call -e` (
 
 ## Changelog
 
-### v3.0.0
+### v3.0.0 (2026-12-22)
 
 - **Under 4 minutes on 8 cores for 30× HiFi.** The pre-release Rust caller completed HG002 whole-genome SV calling in 197.8 seconds with 3.15 GiB peak RSS. The 30× ONT run took 5 min 2 s.
 - Reimplemented germline SV calling in Rust with chromosome-level parallelism and ordered output.

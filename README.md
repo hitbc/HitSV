@@ -1,4 +1,4 @@
-# Structural variant detection across sequencing technologies (HitSV)
+# Structural variant detection across sequencing technologies (HitSV v3)
 
 HitSV detects and genotypes germline structural variants (SVs) from long reads, paired short reads, genome assemblies or a combination of long and short reads. It uses local assembly to reconstruct variant alleles, including inserted sequences, and can export local haplotypes for population studies of complex SVs.
 

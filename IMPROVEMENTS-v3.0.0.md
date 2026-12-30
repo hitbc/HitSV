@@ -70,15 +70,6 @@ In 38 of 39 complete historical comparisons, Rust 0.1.0 calling took less time t
 
 The r55 scripts included preparation where applicable, per-chromosome calling and merging. Rust used eight cores and existing auxiliary files. The only paired historical memory data came from separate 16-core r21 jobs for `asm10`. A dash indicates unavailable data. The [full tables](#all-49-conditions) keep the different measurement scopes separate.
 
-## Implementation
-
-HitSV 3.0.0 moves the germline caller from C/C++ to Rust. Both versions extract breakpoint signals, assemble local haplotypes, realign candidate alleles and genotype them using read evidence. The rewrite changed several stages together. The benchmarks measure their combined effect and do not isolate the contribution of the programming language.
-
-- **Chromosome scheduling.** One process uses a fixed worker pool. It can start high-cost contigs early and writes results in reference order. This avoids repeated process initialization and manual merging.
-- **Sequence processing.** Lookup tables handle base decoding and reverse complementation. Rolling k-mers and integer keys reduce repeated sequence scans and temporary strings during assembly.
-- **Alignment and memory.** The caller reuses alignment workspaces and uses blockwise traceback for long windows. It retains read information on demand and releases buffers between stages.
-- **Data access.** Workers reuse reference indexes and nearby intervals. Buffered reads, writes and compressed output reduce I/O overhead. Storage throughput and cache state still affect elapsed time.
-
 ### Calling changes and fixes
 
 The new implementation revises sequence correction and candidate path selection in repeats, refines breakpoint placement and reviews allele support across short-read, long-read and hybrid inputs. These changes can affect which candidates survive and how nearby events are represented.
